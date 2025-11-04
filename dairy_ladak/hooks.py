@@ -132,6 +132,9 @@ app_license = "mit"
 # override_doctype_class = {
 # 	"ToDo": "custom_app.overrides.CustomToDo"
 # }
+override_doctype_class = {
+    "Budget": "dairy_ladak.overrides.budget.CustomBudget"
+}
 
 # Document Events
 # ---------------
