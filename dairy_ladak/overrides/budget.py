@@ -1,24 +1,53 @@
 import frappe
+from frappe import _
+from frappe.exceptions import ValidationError
 from erpnext.accounts.doctype.budget.budget import Budget
 
-class CustomBudget(Budget):
-    def validate_accounts(self):
-        account_list = []
-        for d in self.get("accounts"):
-            if d.account:
-                account_details = frappe.get_cached_value(
-                    "Account", d.account, ["is_group", "company", "report_type"], as_dict=1
-                )
-                if account_details.is_group:
-                    frappe.throw(_("Budget cannot be assigned against Group Account {0}").format(d.account))
-                elif account_details.company != self.company:
-                    frappe.throw(
-                        _("Account {0} does not belongs to company {1}").format(d.account, self.company)
-                    )
-                elif account_details.report_type != "Profit and Loss":
-                    pass
-                if d.account in account_list:
-                    frappe.throw(_("Account {0} has been entered multiple times").format(d.account))
-                else:
-                    account_list.append(d.account)
 
+class CustomBudget(Budget):
+    def validate(self):
+        """
+        ERPNext blocks Budget accounts unless root_type is Income/Expense.
+        We allow ONLY Fixed Asset accounts also.
+        """
+        try:
+            super().validate()
+        except ValidationError as e:
+            msg = str(e)
+
+            # If error is the standard "not an Income or Expense account" one,
+            # allow it only when ALL non-income/expense accounts are Fixed Asset.
+            if "not an Income or Expense account" in msg:
+                self._allow_only_fixed_asset_accounts()
+                # if our check passes, return without rethrowing
+                return
+
+            # any other validation error must be raised
+            raise
+
+    def _allow_only_fixed_asset_accounts(self):
+        """
+        If user added Asset root_type accounts, only allow when account_type == Fixed Asset.
+        Otherwise throw same ERP error.
+        """
+        for row in self.accounts:
+            if not row.account:
+                continue
+
+            root_type, account_type = frappe.db.get_value(
+                "Account", row.account, ["root_type", "account_type"]
+            ) or (None, None)
+
+            # ERP standard allowed
+            if root_type in ("Income", "Expense"):
+                continue
+
+            # Our extra allowed case
+            if root_type == "Asset" and account_type == "Fixed Asset":
+                continue
+
+            frappe.throw(
+                _("Budget cannot be assigned against {0}, as it's not an Income or Expense account").format(
+                    frappe.bold(row.account)
+                )
+            )

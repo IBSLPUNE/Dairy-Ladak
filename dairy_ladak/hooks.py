@@ -132,9 +132,17 @@ app_license = "mit"
 # override_doctype_class = {
 # 	"ToDo": "custom_app.overrides.CustomToDo"
 # }
-override_doctype_class = {
-    "Budget": "dairy_ladak.overrides.budget.CustomBudget"
-}
+
+
+
+
+
+# override_doctype_class = {
+#     "Budget": "dairy_ladak.overrides.budget.CustomBudget"
+# }
+
+
+
 
 # Document Events
 # ---------------
@@ -245,3 +253,19 @@ override_doctype_class = {
 # 	"Logging DocType Name": 30  # days to retain logs
 # }
 
+
+
+doc_events = {
+    "Material Request": {
+        "before_submit": "dairy_ladak.budget_control.fixed_asset_account_budget.validate_mr"
+    },
+    "Purchase Order": {
+        "before_submit": "dairy_ladak.budget_control.fixed_asset_account_budget.validate_po"
+    },
+}
+
+
+
+override_doctype_class = {
+    "Budget": "dairy_ladak.overrides.budget.CustomBudget"
+}
