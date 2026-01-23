@@ -257,10 +257,14 @@ app_license = "mit"
 
 doc_events = {
     "Material Request": {
-        "before_submit": "dairy_ladak.budget_control.fixed_asset_account_budget.validate_mr"
+        # Run restriction when user sends Draft -> Pending for Approval (docstatus stays 0)
+        "before_save": "dairy_ladak.budget_control.fixed_asset_account_budget.validate_mr_on_send_for_approval",
+        # Extra safety: if someone submits directly without workflow
+        "before_submit": "dairy_ladak.budget_control.fixed_asset_account_budget.validate_mr",
     },
     "Purchase Order": {
-        "before_submit": "dairy_ladak.budget_control.fixed_asset_account_budget.validate_po"
+        "before_save": "dairy_ladak.budget_control.fixed_asset_account_budget.validate_po_on_send_for_approval",
+        "before_submit": "dairy_ladak.budget_control.fixed_asset_account_budget.validate_po",
     },
 }
 

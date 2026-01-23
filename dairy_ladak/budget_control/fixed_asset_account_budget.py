@@ -1,3 +1,7 @@
+# ------------------------------------------------------------
+# FILE: apps/dairy_ladak/dairy_ladak/budget_control/fixed_asset_account_budget.py
+# ------------------------------------------------------------
+
 import frappe
 from frappe.utils import flt
 from erpnext.accounts.utils import get_fiscal_year
@@ -210,7 +214,35 @@ def _mr_line_amount(row):
 
 
 # -------------------------
-# Validators
+# Workflow trigger helpers
+# -------------------------
+
+def _is_draft_to_pending(doc, pending_state="Pending for Approval"):
+    """
+    Run only when workflow changes Draft -> Pending for Approval (docstatus stays 0).
+    """
+    if doc.docstatus != 0:
+        return False
+
+    prev = doc.get_doc_before_save()
+    prev_state = getattr(prev, "workflow_state", None) if prev else None
+    curr_state = getattr(doc, "workflow_state", None)
+
+    return (prev_state == "Draft" and curr_state == pending_state)
+
+
+def validate_mr_on_send_for_approval(doc, method=None):
+    if _is_draft_to_pending(doc, pending_state="Pending for Approval"):
+        validate_mr(doc, method)
+
+
+def validate_po_on_send_for_approval(doc, method=None):
+    if _is_draft_to_pending(doc, pending_state="Pending for Approval"):
+        validate_po(doc, method)
+
+
+# -------------------------
+# Validators (core)
 # -------------------------
 
 def validate_mr(doc, method=None):
