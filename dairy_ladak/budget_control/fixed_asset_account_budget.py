@@ -12,7 +12,12 @@ def _get_fy(date, company):
 
 
 def _get_fy_dates(fy_name):
-    fy = frappe.db.get_value("Fiscal Year", fy_name, ["year_start_date", "year_end_date"], as_dict=True)
+    fy = frappe.db.get_value(
+        "Fiscal Year",
+        fy_name,
+        ["year_start_date", "year_end_date"],
+        as_dict=True
+    )
     return (fy.year_start_date, fy.year_end_date) if fy else (None, None)
 
 
@@ -22,8 +27,8 @@ def _get_fy_dates(fy_name):
 
 def _get_budget_against_fields():
     """
-    Budget.budget_against values vary by setup.
-    We'll map common options to actual Budget fields.
+    Map common Budget-against labels to Budget DocType fields.
+    Extend here if you add more accounting dimensions.
     """
     return {
         "Cost Center": "cost_center",
@@ -73,20 +78,20 @@ def _find_matching_budget(company, fiscal_year, dim_field, dim_value, account):
 
 def _get_budget_amount(company, fiscal_year, account, doc, row):
     """
-    If budget exists for any of the supported budget_against dimensions,
-    restrict. Priority:
+    If a budget exists for any supported dimension, enforce it.
+    Priority:
       1) Project
       2) Department
       3) Cost Center
-    (You can change priority easily.)
     """
     mapping = _get_budget_against_fields()
-
-    # Preferred order you asked to support
     priority = ["Project", "Department", "Cost Center"]
 
     for against in priority:
-        dim_field = mapping[against]
+        dim_field = mapping.get(against)
+        if not dim_field:
+            continue
+
         dim_value = _get_dimension_value(doc, row, dim_field)
         if not dim_value:
             continue
@@ -131,9 +136,6 @@ def _po_committed(company, fy_start, fy_end, dim_field, dim_value, fa_account, e
         cond = " AND poi.parent != %s "
         params.append(exclude_po)
 
-    # Dimension may be in PO Item or in PO header depending on field
-    # cost_center usually in item; project sometimes in item; department can be in item
-    # We'll try in item first; if item column missing, fall back to header.
     item_has_dim = frappe.db.has_column("Purchase Order Item", dim_field)
     dim_expr = f"poi.{dim_field}" if item_has_dim else f"po.{dim_field}"
 
@@ -146,6 +148,49 @@ def _po_committed(company, fy_start, fy_end, dim_field, dim_value, fa_account, e
           AND poi.{fieldname} = %s
           AND po.company = %s
           AND po.transaction_date BETWEEN %s AND %s
+          AND {dim_expr} = %s
+          {cond}
+        """,
+        params,
+    )[0][0] or 0
+
+    return flt(used)
+
+
+# -------------------------
+# Committed Amount (MR)
+# -------------------------
+
+def _mr_committed(company, fy_start, fy_end, dim_field, dim_value, fa_account, exclude_mr=None):
+    """
+    Sum of submitted MR item amounts in FY for same:
+      custom_fixed_asset_account + dimension (project/department/cost_center)
+
+    Required for your requirement:
+      MR1 consumes budget and MR2 gets blocked when total exceeds budget.
+    """
+    if not frappe.db.has_column("Material Request Item", "custom_fixed_asset_account"):
+        return 0
+
+    cond = ""
+    params = [fa_account, company, fy_start, fy_end, dim_value]
+
+    if exclude_mr:
+        cond = " AND mri.parent != %s "
+        params.append(exclude_mr)
+
+    item_has_dim = frappe.db.has_column("Material Request Item", dim_field)
+    dim_expr = f"mri.{dim_field}" if item_has_dim else f"mr.{dim_field}"
+
+    used = frappe.db.sql(
+        f"""
+        SELECT SUM(mri.amount)
+        FROM `tabMaterial Request Item` mri
+        INNER JOIN `tabMaterial Request` mr ON mr.name = mri.parent
+        WHERE mr.docstatus = 1
+          AND mri.custom_fixed_asset_account = %s
+          AND mr.company = %s
+          AND mr.transaction_date BETWEEN %s AND %s
           AND {dim_expr} = %s
           {cond}
         """,
@@ -181,13 +226,13 @@ def validate_mr(doc, method=None):
     for row in doc.items:
         fa_acc = getattr(row, "custom_fixed_asset_account", None)
         if not fa_acc:
-            continue  # only enforce for fixed-asset rows
+            continue  # enforce only for rows where custom_fixed_asset_account is filled
 
         budget_info = _get_budget_amount(doc.company, fy, fa_acc, doc, row)
         if not budget_info:
             continue  # no budget => no restriction
 
-        committed = _po_committed(
+        committed_po = _po_committed(
             company=doc.company,
             fy_start=fy_start,
             fy_end=fy_end,
@@ -197,8 +242,19 @@ def validate_mr(doc, method=None):
             exclude_po=None,
         )
 
+        committed_mr = _mr_committed(
+            company=doc.company,
+            fy_start=fy_start,
+            fy_end=fy_end,
+            dim_field=budget_info["dim_field"],
+            dim_value=budget_info["dim_value"],
+            fa_account=fa_acc,
+            exclude_mr=doc.name,  # do not count current MR itself
+        )
+
         current = _mr_line_amount(row)
-        after = committed + current
+        after = committed_po + committed_mr + current
+        remaining = budget_info["budget_amount"] - (committed_po + committed_mr)
 
         if after > budget_info["budget_amount"]:
             frappe.throw(
@@ -208,8 +264,12 @@ def validate_mr(doc, method=None):
                 Budget Against: <b>{budget_info["against"]}</b> = <b>{budget_info["dim_value"]}</b><br>
                 Fixed Asset Account: <b>{fa_acc}</b><br>
                 Fiscal Year: <b>{fy}</b><br><br>
+
                 Budget Amount: <b>{budget_info["budget_amount"]}</b><br>
-                Committed (Submitted PO): <b>{committed}</b><br>
+                Remaining Budget: <b>{remaining}</b><br><br>
+
+                Committed (Submitted MR): <b>{committed_mr}</b><br>
+                Committed (Submitted PO): <b>{committed_po}</b><br>
                 This MR Est.: <b>{current}</b><br>
                 After Submit: <b>{after}</b><br>
                 """
@@ -231,7 +291,7 @@ def validate_po(doc, method=None):
         if not budget_info:
             continue
 
-        committed = _po_committed(
+        committed_po = _po_committed(
             company=doc.company,
             fy_start=fy_start,
             fy_end=fy_end,
@@ -241,8 +301,19 @@ def validate_po(doc, method=None):
             exclude_po=doc.name,
         )
 
+        committed_mr = _mr_committed(
+            company=doc.company,
+            fy_start=fy_start,
+            fy_end=fy_end,
+            dim_field=budget_info["dim_field"],
+            dim_value=budget_info["dim_value"],
+            fa_account=fa_acc,
+            exclude_mr=None,
+        )
+
         current = flt(row.base_net_amount)
-        after = committed + current
+        after = committed_po + committed_mr + current
+        remaining = budget_info["budget_amount"] - (committed_po + committed_mr)
 
         if after > budget_info["budget_amount"]:
             frappe.throw(
@@ -252,8 +323,12 @@ def validate_po(doc, method=None):
                 Budget Against: <b>{budget_info["against"]}</b> = <b>{budget_info["dim_value"]}</b><br>
                 Fixed Asset Account: <b>{fa_acc}</b><br>
                 Fiscal Year: <b>{fy}</b><br><br>
+
                 Budget Amount: <b>{budget_info["budget_amount"]}</b><br>
-                Committed (Submitted PO): <b>{committed}</b><br>
+                Remaining Budget: <b>{remaining}</b><br><br>
+
+                Committed (Submitted MR): <b>{committed_mr}</b><br>
+                Committed (Submitted PO): <b>{committed_po}</b><br>
                 This PO Line: <b>{current}</b><br>
                 After Submit: <b>{after}</b><br>
                 """
