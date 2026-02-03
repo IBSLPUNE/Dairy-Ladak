@@ -279,3 +279,7 @@ doc_events = {
 override_doctype_class = {
     "Budget": "dairy_ladak.overrides.budget.CustomBudget"
 }
+override_whitelisted_methods = {
+    "erpnext.buying.doctype.material_request.material_request.make_purchase_order":
+        "dairy_ladak.budget_control.fixed_asset_account_budget.make_purchase_order"
+}

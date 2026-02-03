@@ -5,6 +5,8 @@
 import frappe
 from frappe.utils import flt
 from erpnext.accounts.utils import get_fiscal_year
+from erpnext.stock.doctype.material_request.material_request import make_purchase_order as erp_make_purchase_order
+
 
 
 # -------------------------
@@ -323,3 +325,31 @@ def validate_po(doc, method=None):
                 After Submit: <b>{after}</b><br>
                 """
             )
+            
+@frappe.whitelist()
+def make_purchase_order(source_name, target_doc=None):
+    """
+    Override standard 'Create → Purchase Order' from Material Request.
+    Force PO Item rate to match MR Item rate.
+    """
+    from erpnext.stock.doctype.material_request.material_request import make_purchase_order as erp_make_purchase_order
+
+    po = erp_make_purchase_order(source_name, target_doc)
+
+    mr_items = frappe.get_all(
+        "Material Request Item",
+        filters={"parent": source_name},
+        fields=["name", "rate"]
+    )
+    mr_rate_by_row = {d.name: flt(d.rate) for d in mr_items}
+
+    for item in (po.get("items") or []):
+        mr_row = getattr(item, "material_request_item", None)
+        if mr_row and mr_row in mr_rate_by_row:
+            item.rate = mr_rate_by_row[mr_row]
+            if hasattr(item, "price_list_rate"):
+                item.price_list_rate = item.rate
+
+    po.set_missing_values()
+    po.calculate_taxes_and_totals()
+    return po
